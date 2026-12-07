@@ -38,5 +38,8 @@
       "en": "yiaho.com free chatbots (GPT-6 Luna, GPT-5, Grok 4.20, DeepSeek...) as a magpie provider. No account required.",
       "zh": "把 yiaho.com 的 18 个免费聊天机器人接入 magpie：GPT-6 Luna、GPT-5、Grok 4.20、DeepSeek 等，无需账号。"
     }
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
   }
 }
