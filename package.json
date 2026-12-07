@@ -1,0 +1,42 @@
+{
+  "name": "magpie-yiaho",
+  "version": "0.1.0",
+  "description": "magpie provider plugin: yiaho.com free chatbots (WordPress AI Engine) as an OpenAI-compatible provider, with WAF cookie persistence and per-conversation chatId isolation",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "provider",
+    "yiaho",
+    "free"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aqiu817//magpie-yiaho.git"
+  },
+  "homepage": "https://github.com/aqiu817//magpie-yiaho#readme",
+  "bugs": {
+    "url": "https://github.com/aqiu817//magpie-yiaho/issues"
+  },
+  "magpie": {
+    "name": "Yiaho",
+    "summary": {
+      "en": "yiaho.com free chatbots (GPT-6 Luna, GPT-5, Grok 4.20, DeepSeek...) as a magpie provider. No account required.",
+      "zh": "把 yiaho.com 的 18 个免费聊天机器人接入 magpie：GPT-6 Luna、GPT-5、Grok 4.20、DeepSeek 等，无需账号。"
+    }
+  }
+}
