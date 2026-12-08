@@ -44,7 +44,10 @@ export function classifyUpstream(status, text) {
     lowered.includes("trop vite") ||
     lowered.includes("too fast") ||
     lowered.includes("patientez") ||
-    lowered.includes("please wait")
+    lowered.includes("please wait") ||
+    // AI Engine 探测过频的升级处罚：连接级聊天临时封禁（实测几十分钟级）
+    lowered.includes("temporairement suspendu") ||
+    lowered.includes("temporarily suspended")
   ) {
     return "rate_limited"
   }

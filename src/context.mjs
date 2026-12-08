@@ -10,8 +10,10 @@ export const SUBMIT_PATH = "/wp-json/mwai-ui/v1/chats/submit"
 // 上游单条消息硬上限（widget textInputMaxLength）；历史重放预算 24000 字符
 export const MAX_MESSAGE_CHARS = 8000
 export const MAX_HISTORY_CHARS = 24000
-// 上游限流约 10 条/分钟，闸取 9 留余量
-export const MESSAGES_PER_MINUTE = 9
+// 上游限流约 10 条/分钟；且短时间反复开新会话会升级成连接级临时封禁
+// （2026-12-09 实测：~30 发探测后 "Trop de nouvelles conversations"，继续打 →
+// "L'accès au chat est temporairement suspendu"）。闸取 6 条/分钟更稳。
+export const MESSAGES_PER_MINUTE = 6
 
 // WAF 挑战页特征（o2switch Tiger Protect）
 export const CHALLENGE_MARKER = "Security check"

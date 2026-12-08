@@ -133,22 +133,25 @@ async function bodyTextOf(input, init) {
 }
 
 // ---- 工具桥：OpenAI tools -> 提示词注入；回复里解析 <tool_call> 块 ----
-const TOOL_INSTRUCTION = (toolsJson) => `FUNCTION CALLING MODE
-${toolsJson}
-
-You cannot execute these tools yourself and you must not try to compute or invent their result.
-When a request maps to one of the tools above, your task is to EMIT the call, not to answer it.
-
-To call a tool, reply with exactly this block and nothing else:
-<tool_call>{"name": "<tool_name>", "arguments": {<arguments>}}</tool_call>
-Do not wrap it in a code fence.
-
-Tool output comes back in this conversation as:
-<tool_result>{"tool_call_id": "<id>", "name": "<tool_name>", "content": "<raw output>"}</tool_result>
-A <tool_result> is real data you requested: use that value to answer the user, and never call the same tool with the same arguments twice.
-
-If no tool matches the request, answer normally without any <tool_call> block.
-`
+// ---- 工具桥：OpenAI tools -> 提示词注入；回复里解析 <tool_call> 块 ----
+// v1f 修正措辞（2026-12-09 真机二分实锤：指令里的 <tool_result> 格式说明是毒药——
+// 模型看到它就出戏拒答（v1e 与 v1f 唯一变量，吐块 100%→0%）。
+// 工具结果实际经下一轮 history 的 <tool_result> 块回传（见 buildHistory），无需预告格式。
+const TC = "<tool_call>"
+const CLOSE = "</tool_call>"
+const TOOL_INSTRUCTION = (toolsJson) => [
+  "You have access to these tools:",
+  toolsJson,
+  "",
+  "When a request maps to one of these tools, your ENTIRE reply must be exactly this block and nothing else:",
+  TC + '{"name": "<tool_name>", "arguments": {<arguments>}}' + CLOSE,
+  "Do not wrap it in a code fence. Do not say you cannot. Do not explain. Just emit the block.",
+  "",
+  "Example: if the tools above include get_weather and the user asks about Paris, your entire reply must be exactly:",
+  TC + '{"name": "get_weather", "arguments": {"city": "Paris"}}' + CLOSE,
+  "",
+  "If no tool matches the request, answer normally without any " + TC + " block.",
+].join("\n")
 
 function toolsToPrompt(tools) {
   if (!Array.isArray(tools) || tools.length === 0) return ""
@@ -221,15 +224,23 @@ async function relayChat({ body, signal, fetchImpl }) {
 
   // 组报文：system 折叠 + 工具指令注入 + 历史 + 本轮消息
   // 与 Python 版一致：无 system/工具时直接发用户消息（少一层包装，省字符预算）
+  // 工具指令单独走（2026-12-09 真机实锤：few-shot 措辞套 [System instructions] 包装后
+  // 模型服从率归零；直发 user 消息 9/14 吐块）——只有 system/工具并存时才合流。
   const { systemText, historyText } = buildHistory(messages)
   const toolPrompt = toolsToPrompt(body?.tools)
-  const instruction = [systemText, toolPrompt].filter(Boolean).join("\n\n")
   const lastUser = [...messages].reverse().find((m) => String(m?.role ?? "").toLowerCase() === "user")
   const userText = textOfContent(lastUser?.content)
-  const newMessage =
-    instruction
-      ? `[System instructions]\n${instruction}\n\n[User message]\n${userText}`
-      : userText
+  let newMessage
+  if (toolPrompt && !systemText) {
+    // 纯工具流：few-shot 指令直发（不带 system 包装，服从率最高）
+    newMessage = `${toolPrompt}\n\nUser: ${userText}`
+  } else if (toolPrompt && systemText) {
+    newMessage = `[System instructions]\n${systemText}\n\n${toolPrompt}\n\n[User message]\n${userText}`
+  } else if (systemText) {
+    newMessage = `[System instructions]\n${systemText}\n\n[User message]\n${userText}`
+  } else {
+    newMessage = userText
+  }
 
   await rateGate()
   const res = await submitChat({
@@ -338,7 +349,7 @@ export const YiahoPlugin = async (_input = {}, options = {}) => {
 
     auth: {
       provider: PROVIDER,
-      maxConcurrency: 2, // 上游限流是按 IP 的滑窗，并发 2 已足够打满 9 条/分钟
+      maxConcurrency: 2, // 上游按 IP 滑窗限流（6 条/分钟闸），并发 2 足够
 
       methods: [
         {

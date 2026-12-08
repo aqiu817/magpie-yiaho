@@ -205,7 +205,7 @@ test("toolsToPrompt 注入工具清单", () => {
   const prompt = _internal.toolsToPrompt([
     { function: { name: "t1", description: "d", parameters: { type: "object" } } },
   ])
-  assert.match(prompt, /FUNCTION CALLING MODE/)
+  assert.match(prompt, /You have access to these tools:/)
   assert.match(prompt, /"name":"t1"/)
 })
 
