@@ -324,7 +324,7 @@ async function relayChat({ body, signal, fetchImpl }) {
   }
 
   await rateGate()
-  const res = await submitChat({
+  let res = await submitChat({
     chatBase: BASE_URL,
     session,
     chatId,
@@ -335,10 +335,34 @@ async function relayChat({ body, signal, fetchImpl }) {
     newMessage,
     stream: wantsStream,
     signal,
+    cookies: wafCookieHeader(),
     fetchImpl,
   })
 
-  const text = await res.clone().text().catch(() => "")
+  let text = await res.clone().text().catch(() => "")
+  // submit 阶段也可能吃 WAF 挑战（startSession 通行后 submit 首跳被拦——2026-12-10 实锤）：
+  // 重求解 -> 带新 cookie 重试一次（会话 nonce 不变）
+  if (!res.ok && isChallenge(res.status, text)) {
+    const solved = await solveChallenge().catch(() => null)
+    if (solved) {
+      adoptWafCookie(solved)
+      res = await submitChat({
+        chatBase: BASE_URL,
+        session,
+        chatId,
+        botId: route.customId ? null : route.botId,
+        customId: route.customId ?? null,
+        contextId: route.contextId,
+        historyText: toolTurn ? toolTurn.historyText : historyText,
+        newMessage,
+        stream: wantsStream,
+        signal,
+        cookies: wafCookieHeader(),
+        fetchImpl,
+      })
+      text = await res.clone().text().catch(() => "")
+    }
+  }
   if (!res.ok) {
     const kind = classifyUpstream(res.status, text)
     if (kind === "session_expired" && sessionKey) sessions.delete(sessionKey)
