@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3 (2026-12-10)
+
+- WAF（o2switch Tiger Protect）硬拦补课（2026-12-10 实锤：宿主重启后进程内存通行 cookie 清空，上游 WAF 对无 cookie 裸请求硬拦 503 挑战页，Node fetch 无 TLS 指纹解不了）：
+  - `solver/`：curl_cffi chrome 指纹三步求解器（页面拿 hash → get-chl 拿 payload → node runner.cjs 桩 DOM 算 response → verify 200 拿 o2s-chl）。依赖宿主环境 python3 + curl_cffi。
+  - cookie 文件持久化：`%TEMP%\yiaho-waf-cookies.txt`（`MAGPIE_YIAHO_WAF_COOKIE` 可覆盖路径），进程启动时读、`adoptWafCookie` 时写；`startSession` 每跳的 Set-Cookie 合流后自动回填落盘。
+  - 建会话吃挑战页时自动起求解子进程重试一次（并发节流：同时只允许一个求解进程）；求解失败透传 503 给客户端。
+  - 真机验证：冷启动（无预存 cookie）9.6s 全链通（挑战→求解→重试→200→落盘）；有 cookie 4.8s。
+
 ## 0.1.2 (2026-12-10)
 
 - 工具结果回传轮重写（真机闭环实锤）：

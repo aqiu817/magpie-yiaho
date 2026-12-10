@@ -15,7 +15,7 @@ import {
   PROVIDER_NAME,
 } from "./src/context.mjs"
 import { buildHistory, chatIdFor, textOfContent } from "./src/history.mjs"
-import { classifyUpstream, startSession, submitChat } from "./src/upstream.mjs"
+import { classifyUpstream, startSession, submitChat, adoptWafCookie, wafCookieHeader, isChallenge, solveChallenge } from "./src/upstream.mjs"
 import { collectText, estimateUsage, frames, sseToOpenAI } from "./src/relay.mjs"
 
 const NO_EXPIRY = 0
@@ -277,9 +277,24 @@ async function relayChat({ body, signal, fetchImpl }) {
   let session = sessionKey ? getSession(sessionKey) : null
   if (!session) {
     try {
-      session = await startSession({ chatBase: BASE_URL, fetchImpl, signal })
+      session = await startSession({ chatBase: BASE_URL, fetchImpl, signal, cookies: wafCookieHeader() })
     } catch (error) {
-      return errorResponse(503, "upstream_unavailable", `yiaho 建会话失败：${error.message}`)
+      // 挑战页（WAF 硬拦）：起 curl_cffi 子进程重求解，回填后重试一次
+      if (isChallenge(error.status ?? 0, error.message)) {
+        const solved = await solveChallenge().catch(() => null)
+        if (solved) {
+          adoptWafCookie(solved)
+          try {
+            session = await startSession({ chatBase: BASE_URL, fetchImpl, signal, cookies: wafCookieHeader() })
+          } catch (retryError) {
+            return errorResponse(503, "upstream_unavailable", `yiaho 重求解后建会话仍失败：${retryError.message}`)
+          }
+        } else {
+          return errorResponse(503, "upstream_unavailable", `yiaho 被 WAF 拦截且自动求解失败：${error.message}`)
+        }
+      } else {
+        return errorResponse(503, "upstream_unavailable", `yiaho 建会话失败：${error.message}`)
+      }
     }
     if (sessionKey) putSession(sessionKey, session)
   }

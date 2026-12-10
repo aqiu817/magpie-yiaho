@@ -5,6 +5,12 @@
 // 响应形状：
 //   非流式 JSON { success, reply, responseId, ... }
 //   流式 SSE  data: {"type":"live"|"end","data":...}
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { spawn } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { dirname } from "node:path"
 import { START_SESSION_PATH, SUBMIT_PATH, BASE_URL, PAGE_URL } from "./context.mjs"
 
 const UA =
@@ -14,8 +20,55 @@ function baseOf(chatBase) {
   return String(chatBase ?? BASE_URL).replace(/\/+$/, "")
 }
 
-// o2s-chl cookie 由 magpie 宿主跨请求维持；首次 307 后由调用方回填
+// o2s-chl cookie：进程内存 + 文件持久化（magpie 重启后进程内存清空，
+// WAF 对无 cookie 的裸请求硬拦 503 挑战页——2026-12-10 实锤，文件层兜底）
 let wafCookie = ""
+const WAF_COOKIE_FILE = process.env.MAGPIE_YIAHO_WAF_COOKIE || join(tmpdir(), "yiaho-waf-cookies.txt")
+
+try {
+  if (existsSync(WAF_COOKIE_FILE)) {
+    wafCookie = readFileSync(WAF_COOKIE_FILE, "utf8").trim()
+  }
+} catch {}
+
+function persistWafCookie() {
+  try {
+    writeFileSync(WAF_COOKIE_FILE, wafCookie, "utf8")
+  } catch {}
+}
+
+// 响应是否为 WAF 挑战页（o2switch Tiger Protect：503 + 挑战正文特征）
+export function isChallenge(status, text) {
+  return status === 503 && /Security check|js-chl-form|Tiger Protect/i.test(String(text ?? ""))
+}
+
+// WAF 自动重求解：python 子进程跑 solver/solve.py（curl_cffi chrome 指纹三步）。
+// 环境要求：python3 + curl_cffi；求解器缺件/失败返回 null（上层把 503 透传给客户端）。
+// 具备节流：同时只允许一个求解进程，其余请求直接复用正在跑的结果。
+let solving = null
+export function solveChallenge() {
+  if (solving) return solving
+  const script = join(dirname(fileURLToPath(import.meta.url)), "..", "solver", "solve.py")
+  const py = process.env.MAGPIE_YIAHO_PYTHON || "python"
+  solving = new Promise((resolve) => {
+    const child = spawn(py, ["-I", script], { stdio: ["ignore", "pipe", "pipe"] })
+    let out = ""
+    let timer = setTimeout(() => child.kill(), 90_000)
+    child.stdout.on("data", (d) => (out += d))
+    child.on("error", () => { clearTimeout(timer); solving = null; resolve(null) })
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      solving = null
+      try {
+        const j = JSON.parse(out)
+        resolve(code === 0 && j.ok ? j.cookie : null)
+      } catch {
+        resolve(null)
+      }
+    })
+  })
+  return solving
+}
 
 export function startSessionUrl(chatBase) {
   return `${baseOf(chatBase)}${START_SESSION_PATH}`
@@ -30,7 +83,10 @@ export function wafCookieHeader() {
 }
 
 export function adoptWafCookie(setCookieValue) {
-  if (setCookieValue) wafCookie = setCookieValue
+  if (setCookieValue) {
+    wafCookie = setCookieValue
+    persistWafCookie()
+  }
 }
 
 // 上游错误分类：限流 / 会话失效 / 其他（响应体文本判定，上游把限流包成 HTTP 500）
@@ -81,8 +137,8 @@ export async function startSession({ chatBase, fetchImpl = fetch, signal, cookie
     redirect: "manual",
     signal,
   })
-  const setCookies = first.headers.getSetCookie?.() ?? []
   const jar = mergeCookies(cookies, first.headers)
+  if (jar) adoptWafCookie(jar)
   if (first.status >= 300 && first.status < 400 && jar) {
     const second = await fetchImpl(startSessionUrl(chatBase), {
       method: "POST",
@@ -96,7 +152,9 @@ export async function startSession({ chatBase, fetchImpl = fetch, signal, cookie
       body: "{}",
       signal,
     })
-    return finishStartSession(second, cookies)
+    const jar2 = mergeCookies(jar, second.headers)
+    if (jar2) adoptWafCookie(jar2)
+    return finishStartSession(second, jar)
   }
   if (first.status >= 300 && first.status < 400) {
     throw new Error(`yiaho start_session 重定向 ${first.status} 但未取得 cookie（WAF 拦截）`)
@@ -119,7 +177,9 @@ async function finishStartSession(res, cookies) {
   const restNonce = data.restNonce ?? data.rest_nonce
   if (!sessionId || sessionId === "N/A") throw new Error("yiaho start_session 未返回 sessionId")
   if (!restNonce) throw new Error("yiaho start_session 未返回 restNonce")
-  return { sessionId, restNonce, cookies: mergeCookies(cookies, res.headers) }
+  const finalCookies = mergeCookies(cookies, res.headers)
+  if (finalCookies) adoptWafCookie(finalCookies)
+  return { sessionId, restNonce, cookies: finalCookies }
 }
 
 // 提交对话：POST chats/submit（AI Engine 报文形状）
