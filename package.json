@@ -1,6 +1,6 @@
 {
   "name": "magpie-yiaho",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "magpie provider plugin: yiaho.com free chatbots (WordPress AI Engine) as an OpenAI-compatible provider, with WAF cookie persistence and per-conversation chatId isolation",
   "type": "module",
   "main": "./index.mjs",

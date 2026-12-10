@@ -12,6 +12,9 @@ import {
   YiahoPlugin,
 } from "../index.mjs"
 
+const TC = "<tool_call>"
+const CLOSE = "</tool_call>"
+
 // ---- context ----
 test("MODEL_ROUTES 覆盖 18 个模型", () => {
   assert.equal(Object.keys(MODEL_ROUTES).length, 18)
@@ -388,6 +391,100 @@ test("loader.fetch 工具轮：reply 带 <tool_call> 时输出 tool_calls", asyn
   assert.equal(json.choices[0].finish_reason, "tool_calls")
   assert.equal(json.choices[0].message.tool_calls[0].function.name, "weather")
   // 工具指令注入进 newMessage
+})
+
+test("toolResultTurn 末条非 tool 时返回 null", () => {
+  const messages = [{ role: "user", content: "q" }]
+  assert.equal(_internal.toolResultTurn(messages, "q"), null)
+})
+
+test("toolResultTurn 无 assistant tool_calls 时返回 null", () => {
+  const messages = [
+    { role: "user", content: "q" },
+    { role: "assistant", content: "普通回答" },
+    { role: "tool", content: "ok" },
+  ]
+  assert.equal(_internal.toolResultTurn(messages, "q"), null)
+})
+
+test("toolResultTurn 重构块+结果+作答指令（T2e 形态）", () => {
+  const messages = [
+    { role: "user", content: "q" },
+    {
+      role: "assistant",
+      tool_calls: [
+        { id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Osaka"}' } },
+      ],
+    },
+    { role: "tool", content: '{"city":"Osaka","temp_c":18}' },
+  ]
+  const out = _internal.toolResultTurn(messages, "q")
+  assert.ok(out)
+  // history 截到 AI: 块，无 <tool_result> 重复
+  assert.equal(out.historyText, 'You: q\n\nAI: ' + TC + '{"name":"get_weather","arguments":{"city":"Osaka"}}' + CLOSE)
+  // newMessage = 块 + 结果 + 指令
+  assert.ok(out.newMessage.startsWith(TC))
+  assert.match(out.newMessage, /<tool_result>\n\{"city":"Osaka","temp_c":18\}\n<\/tool_result>/)
+  assert.match(out.newMessage, /already been executed/)
+  assert.match(out.newMessage, /Do not emit another/)
+})
+
+test("toolResultTurn arguments 非法 JSON 时原样嵌入", () => {
+  const messages = [
+    { role: "user", content: "q" },
+    {
+      role: "assistant",
+      tool_calls: [{ function: { name: "f", arguments: "not-json" } }],
+    },
+    { role: "tool", content: "ok" },
+  ]
+  const out = _internal.toolResultTurn(messages, "q")
+  assert.ok(out)
+  assert.match(out.newMessage, /^<tool_call>/)
+})
+
+test("loader.fetch 工具结果轮：末条 tool 时 newMessage 换成结果回传（不发工具指令）", async () => {
+  _internal.resetRateGate()
+  let captured = null
+  const mockFetch = async (url, init) => {
+    if (/start_session/.test(String(url))) {
+      return new Response(JSON.stringify({ sessionId: "s-9", restNonce: "n-9" }), { status: 200 })
+    }
+    captured = JSON.parse(init.body)
+    return new Response(
+      JSON.stringify({ success: true, reply: "Osaka is 18C with rain." }),
+      { status: 200 },
+    )
+  }
+  const plugin = await YiahoPlugin({}, { fetch: mockFetch })
+  const loader = await plugin.auth.loader()
+  const res = await loader.fetch("http://localhost/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({
+      model: "gpt-6-luna",
+      messages: [
+        { role: "user", content: "What is the weather in Osaka?" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Osaka"}' } }],
+        },
+        { role: "tool", tool_call_id: "c1", content: '{"city":"Osaka","temp_c":18}' },
+      ],
+      tools: [{ function: { name: "get_weather", description: "查天气", parameters: { type: "object" } } }],
+    }),
+  })
+  await res.json()
+  assert.ok(captured)
+  // newMessage 不含工具指令、含结果与作答指令
+  assert.ok(!captured.newMessage.includes("You have access to these tools"))
+  assert.ok(captured.newMessage.includes("<tool_result>"))
+  assert.ok(captured.newMessage.includes("already been executed"))
+  // history 截到 AI: 块（submitChat 把 historyText 拆成 messages 数组）
+  const histText = captured.messages.map((m) => m.content).join("\n\n")
+  assert.ok(histText.includes("You: What is the weather in Osaka?"))
+  assert.ok(histText.includes("AI: " + TC))
+  assert.ok(!histText.includes("<tool_result>"))
 })
 
 test("loader.fetch 空回复报 502", async () => {

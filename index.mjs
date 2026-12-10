@@ -55,6 +55,10 @@ async function rateGate() {
     await new Promise((r) => setTimeout(r, Math.max(200, Math.min(wait, 5000))))
   }
 }
+// 测试专用：清空滑窗（真实请求路径不调用）
+function resetRateGate() {
+  gate.hits = []
+}
 
 // ---- 模型目录 ----
 function magpieModel(id) {
@@ -134,9 +138,11 @@ async function bodyTextOf(input, init) {
 
 // ---- 工具桥：OpenAI tools -> 提示词注入；回复里解析 <tool_call> 块 ----
 // ---- 工具桥：OpenAI tools -> 提示词注入；回复里解析 <tool_call> 块 ----
-// v1f 修正措辞（2026-12-09 真机二分实锤：指令里的 <tool_result> 格式说明是毒药——
-// 模型看到它就出戏拒答（v1e 与 v1f 唯一变量，吐块 100%→0%）。
-// 工具结果实际经下一轮 history 的 <tool_result> 块回传（见 buildHistory），无需预告格式。
+// vD 措辞（2026-12-10 真机实锤，v1f 基础上加"无网页数据"强令）：
+// - 指令里的 <tool_result> 格式说明是毒药，模型看到就出戏拒答（2026-12-09 v1e/v1f 二分）
+// - 解封后 v1f 概率性拒答（"I can't check weather" 今日 5 发 2 拒），加"你无网页/实时数据、
+//   有匹配工具必须吐块"一句后 5/5 全中——拒答根因是模型以为自己该直接答
+// - 工具结果回传不走 history（死信），走 toolResultTurn 的 newMessage（见下）
 const TC = "<tool_call>"
 const CLOSE = "</tool_call>"
 const TOOL_INSTRUCTION = (toolsJson) => [
@@ -149,6 +155,8 @@ const TOOL_INSTRUCTION = (toolsJson) => [
   "",
   "Example: if the tools above include get_weather and the user asks about Paris, your entire reply must be exactly:",
   TC + '{"name": "get_weather", "arguments": {"city": "Paris"}}' + CLOSE,
+  "",
+  "IMPORTANT: You have no web access and no built-in real-time data. Whenever a matching tool exists, you MUST reply with only the " + TC + " block \u2014 never say you cannot check anything yourself.",
   "",
   "If no tool matches the request, answer normally without any " + TC + " block.",
 ].join("\n")
@@ -197,6 +205,60 @@ function parseToolCalls(text) {
   return { content: head.trim(), calls }
 }
 
+// ---- 工具结果回传轮（2026-12-10 真机实锤）----
+// history 里的 <tool_result> 是死信（模型只可靠执行 newMessage 里的 fresh 内容）；
+// 重发工具指令又会让模型再同步吐一个相同块（循环）。
+// 修法（T2e 探针实测）：末条 role:"tool" 时改写报文——history 截到 AI: 块，
+// newMessage = 重构块 + 结果 + "用结果作答、别再吐块"指令，不发工具指令。
+function toolResultTurn(messages, userText) {
+  const last = messages[messages.length - 1]
+  if (!last || String(last?.role ?? "").toLowerCase() !== "tool") return null
+  let aiIdx = -1
+  for (let i = messages.length - 2; i >= 0; i--) {
+    const m = messages[i]
+    if (Array.isArray(m?.tool_calls) && m.tool_calls.length > 0) {
+      aiIdx = i
+      break
+    }
+  }
+  if (aiIdx === -1) return null
+  const blocks = []
+  for (const tc of messages[aiIdx].tool_calls) {
+    const name = String(tc?.function?.name ?? "").trim()
+    if (!name) continue
+    const rawArgs = tc?.function?.arguments ?? "{}"
+    let argsVal
+    try {
+      argsVal = JSON.parse(String(rawArgs))
+    } catch {
+      argsVal = String(rawArgs)
+    }
+    blocks.push(TC + JSON.stringify({ name, arguments: argsVal }) + CLOSE)
+  }
+  const results = []
+  for (let i = aiIdx + 1; i < messages.length; i++) {
+    const m = messages[i]
+    if (String(m?.role ?? "").toLowerCase() !== "tool") continue
+    const t = textOfContent(m?.content)
+    if (t) results.push("<tool_result>\n" + t + "\n</tool_result>")
+  }
+  if (blocks.length === 0 || results.length === 0) return null
+  const blockText = blocks.join("\n")
+  const directive =
+    blockText +
+    "\n\nThe " +
+    TC +
+    " block above has already been executed. Its result is:\n" +
+    results.join("\n") +
+    "\nUsing this result, answer the user's original question in plain text. Do not emit another " +
+    TC +
+    " block."
+  return {
+    historyText: userText ? "You: " + userText + "\n\nAI: " + blockText : "AI: " + blockText,
+    newMessage: directive,
+  }
+}
+
 // ---- chat 主路 ----
 async function relayChat({ body, signal, fetchImpl }) {
   const wantsStream = body?.stream === true
@@ -230,8 +292,12 @@ async function relayChat({ body, signal, fetchImpl }) {
   const toolPrompt = toolsToPrompt(body?.tools)
   const lastUser = [...messages].reverse().find((m) => String(m?.role ?? "").toLowerCase() === "user")
   const userText = textOfContent(lastUser?.content)
+  const toolTurn = toolResultTurn(messages, userText)
   let newMessage
-  if (toolPrompt && !systemText) {
+  if (toolTurn) {
+    // 工具结果回传轮：history/newMessage 都按 T2e 形态改写
+    newMessage = toolTurn.newMessage
+  } else if (toolPrompt && !systemText) {
     // 纯工具流：few-shot 指令直发（不带 system 包装，服从率最高）
     newMessage = `${toolPrompt}\n\nUser: ${userText}`
   } else if (toolPrompt && systemText) {
@@ -250,7 +316,7 @@ async function relayChat({ body, signal, fetchImpl }) {
     botId: route.customId ? null : route.botId,
     customId: route.customId ?? null,
     contextId: route.contextId,
-    historyText,
+    historyText: toolTurn ? toolTurn.historyText : historyText,
     newMessage,
     stream: wantsStream,
     signal,
@@ -447,6 +513,8 @@ export const _internal = {
   resolveModel,
   toolsToPrompt,
   parseToolCalls,
+  toolResultTurn,
+  resetRateGate,
   staticTable,
   magpieModel,
   MAX_HISTORY_CHARS,
