@@ -7,6 +7,7 @@
   - cookie 文件持久化：`%TEMP%\yiaho-waf-cookies.txt`（`MAGPIE_YIAHO_WAF_COOKIE` 可覆盖路径），进程启动时读、`adoptWafCookie` 时写；`startSession` 每跳的 Set-Cookie 合流后自动回填落盘。
   - 建会话吃挑战页时自动起求解子进程重试一次（并发节流：同时只允许一个求解进程）；求解失败透传 503 给客户端。
   - 真机验证：冷启动（无预存 cookie）9.6s 全链通（挑战→求解→重试→200→落盘）；有 cookie 4.8s。
+- 热修（同日）：finishStartSession 抛错文案截断 200 字符导致 isChallenge 全遗漏（挑战特征词在页面中段），改用完整原文判定并附加 challenge 标志；relayChat 分支以标志优先。宿主网关路实锤该断链（503 而非自动求解）。
 
 ## 0.1.2 (2026-12-10)
 

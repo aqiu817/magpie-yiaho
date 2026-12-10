@@ -280,7 +280,7 @@ async function relayChat({ body, signal, fetchImpl }) {
       session = await startSession({ chatBase: BASE_URL, fetchImpl, signal, cookies: wafCookieHeader() })
     } catch (error) {
       // 挑战页（WAF 硬拦）：起 curl_cffi 子进程重求解，回填后重试一次
-      if (isChallenge(error.status ?? 0, error.message)) {
+      if (error.challenge || isChallenge(error.status ?? 0, error.message)) {
         const solved = await solveChallenge().catch(() => null)
         if (solved) {
           adoptWafCookie(solved)

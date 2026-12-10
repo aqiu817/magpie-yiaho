@@ -165,6 +165,14 @@ export async function startSession({ chatBase, fetchImpl = fetch, signal, cookie
 async function finishStartSession(res, cookies) {
   const text = await res.text().catch(() => "")
   if (!res.ok) {
+    // 用完整原文判定挑战：挑战特征词在页面中段，
+    // 截断 200 字符后 isChallenge 全遗漏（2026-12-10 真机实锤）
+    if (isChallenge(res.status, text)) {
+      throw Object.assign(
+        new Error(`yiaho start_session failed HTTP ${res.status}: [WAF-CHALLENGE]`),
+        { status: res.status, challenge: true },
+      )
+    }
     throw Object.assign(new Error(`yiaho start_session 失败 HTTP ${res.status}: ${text.slice(0, 200)}`), {
       status: res.status,
     })
